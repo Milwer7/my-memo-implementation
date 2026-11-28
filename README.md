@@ -19,6 +19,11 @@ backend/   FastAPI service + the `memo` library (synthesis, training, protocol, 
 frontend/  Vite + React + TypeScript UI
 ```
 
+Every model call goes through [LangChain](https://python.langchain.com) chat models (`ChatOllama`, `ChatOpenAI`,
+`ChatAnthropic`) in `backend/memo/llm.py`, behind a small `ChatModel` interface that adds a concurrency limit shared
+between roles, usage counters and per-provider request settings. Fallback endpoints use `Runnable.with_fallbacks`.
+The synthesis pipeline and the protocol are plain async code, not LangGraph: both are fixed by the paper.
+
 ## What maps to what in the paper
 
 | Paper | Code |
@@ -92,10 +97,10 @@ Otherwise start it with:
 ollama serve
 ```
 
-The backend talks to Ollama's native `/api/chat`. That lets it set `num_ctx` per request (Ollama's default 2–4k
-context would silently truncate the synthesis prompts), switch off thinking mode (`think: false`) and request
-`format: json`. Keep `num_ctx` identical for every role that uses the same model, or Ollama reloads the model
-between calls.
+Ollama is reached through `ChatOllama`, which uses Ollama's native `/api/chat`. That lets it set `num_ctx` per
+request (Ollama's default 2–4k context would silently truncate the synthesis prompts), switch off thinking mode
+(`think: false`) and request `format: json`. Keep `num_ctx` identical for every role that uses the same model, or
+Ollama reloads the model between calls.
 
 ### 2. Backend
 
@@ -209,7 +214,9 @@ make test
 ```
 
 The tests run the whole pipeline (synthesis, all three protocols, baselines, evaluation and the API flow) against a
-scripted fake LLM, so they need no GPU. `train.py` and `serve_memory.py` need torch and a GPU and are not covered.
+scripted fake LLM, so they need no GPU. `test_e2e_http.py` runs the same flow over real HTTP, through the LangChain
+clients, against a local OpenAI-compatible fake server, including a dead Claude endpoint that falls back to it.
+`train.py` and `serve_memory.py` need torch and a GPU and are not covered.
 
 ## Citation
 
