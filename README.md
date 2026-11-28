@@ -145,8 +145,9 @@ about 10–20 Executive calls and 20–60 Memory calls.
 
 ## Deviations from the paper
 
-- **Prompts are reconstructed.** The paper's prompts are in unreleased supplementary material; mine follow the
-  method descriptions in Sec. 4.1 / 4.4 and App. J.
+- **Prompts are reconstructed.** They follow the method descriptions in Sec. 4.1 / 4.4 and App. J of the paper and
+  are not taken from the official repository, whose prompts live in `data_synthesis_pipeline/general_prompt_utils.py`
+  and `evaluation_pipeline/general_eval_prompt_utils.py`.
 - **Models are smaller,** and the Generator, Executive and Judge are a different model family (Qwen 27B through
   Ollama). The paper's "minimal prior knowledge" check (App. I) is worth re-running with `no_context`, since a newer
   model may know more of MuSiQue's Wikipedia facts.
