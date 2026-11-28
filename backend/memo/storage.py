@@ -52,7 +52,7 @@ def write_jsonl(path: Path, rows: Iterable[dict | BaseModel]) -> int:
     path.parent.mkdir(parents=True, exist_ok=True)
     n = 0
     tmp = path.with_suffix(path.suffix + ".tmp")
-    with tmp.open("w") as f:
+    with tmp.open("w", encoding="utf-8") as f:
         for r in rows:
             f.write(json.dumps(r.model_dump() if isinstance(r, BaseModel) else r, ensure_ascii=False) + "\n")
             n += 1
@@ -63,7 +63,7 @@ def write_jsonl(path: Path, rows: Iterable[dict | BaseModel]) -> int:
 def read_jsonl(path: Path) -> Iterator[dict]:
     if not path.exists():
         return
-    with path.open() as f:
+    with path.open(encoding="utf-8") as f:
         for line in f:
             line = line.strip()
             if line:
@@ -73,12 +73,12 @@ def read_jsonl(path: Path) -> Iterator[dict]:
 def write_json(path: Path, obj: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(obj, indent=2, ensure_ascii=False))
+    tmp.write_text(json.dumps(obj, indent=2, ensure_ascii=False), encoding="utf-8")
     tmp.replace(path)
 
 
 def read_json(path: Path, default: Any = None) -> Any:
-    return json.loads(path.read_text()) if path.exists() else default
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else default
 
 
 _SAFE_ID = re.compile(r"^[A-Za-z0-9_\-]+$")

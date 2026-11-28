@@ -59,7 +59,7 @@ class JobManager:
         self.procs: dict[str, asyncio.subprocess.Process] = {}
         for p in self.dir.glob("*.json"):
             try:
-                job = Job(**json.loads(p.read_text()))
+                job = Job(**json.loads(p.read_text(encoding="utf-8")))
             except Exception:
                 continue
             if job.status in ("pending", "running"):
@@ -147,7 +147,7 @@ class JobManager:
                 stdout=logf,
                 stderr=asyncio.subprocess.STDOUT,
                 cwd=str(cwd) if cwd else None,
-                env={**os.environ, "PYTHONUNBUFFERED": "1"},
+                env={**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONUTF8": "1"},
             )
             self.procs[job.id] = proc
             try:
@@ -211,7 +211,7 @@ class MemoryServer:
             stdout=logf,
             stderr=asyncio.subprocess.STDOUT,
             cwd=str(backend_root),
-            env={**os.environ, "PYTHONUNBUFFERED": "1"},
+            env={**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONUTF8": "1"},
         )
         self.info = {
             "checkpoint": checkpoint,
@@ -235,13 +235,13 @@ class MemoryServer:
     def tail(self, n: int = 200) -> str:
         if not self.log_path.exists():
             return ""
-        return "\n".join(self.log_path.read_text(errors="replace").splitlines()[-n:])
+        return "\n".join(self.log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-n:])
 
 
 def tail_file(path: Path, n: int = 200) -> str:
     if not path.exists():
         return ""
-    return "\n".join(path.read_text(errors="replace").splitlines()[-n:])
+    return "\n".join(path.read_text(encoding="utf-8", errors="replace").splitlines()[-n:])
 
 
 def python_for_subprocess(configured: str) -> str:

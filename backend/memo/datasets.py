@@ -28,7 +28,7 @@ def _doc_id(title: str, text: str) -> str:
 def _load_rows(source: str, split: str, config: str | None) -> Iterable[dict]:
     p = Path(source)
     if p.exists():
-        with p.open() as f:
+        with p.open(encoding="utf-8") as f:
             for line in f:
                 if line.strip():
                     yield json.loads(line)

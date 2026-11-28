@@ -101,7 +101,7 @@ def get_settings() -> Settings:
     if _settings is None:
         s = Settings()
         if s.overrides_path.exists():
-            s = s.model_copy(update=_parse_overrides(json.loads(s.overrides_path.read_text())))
+            s = s.model_copy(update=_parse_overrides(json.loads(s.overrides_path.read_text(encoding="utf-8"))))
         _settings = s
     return _settings
 
@@ -119,7 +119,7 @@ def update_settings(data: dict) -> Settings:
     global _settings
     s = get_settings().model_copy(update=_parse_overrides(data))
     s.data_dir.mkdir(parents=True, exist_ok=True)
-    s.overrides_path.write_text(json.dumps(public_settings(s), indent=2))
+    s.overrides_path.write_text(json.dumps(public_settings(s), indent=2), encoding="utf-8")
     _settings = s
     return s
 

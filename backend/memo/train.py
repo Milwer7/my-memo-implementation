@@ -51,7 +51,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def _status(out: Path, **kw) -> None:
-    (out / "status.json").write_text(json.dumps({"updated_at": time.time(), **kw}))
+    (out / "status.json").write_text(json.dumps({"updated_at": time.time(), **kw}), encoding="utf-8")
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -75,7 +75,7 @@ def main(argv: list[str] | None = None) -> None:
     if tok.pad_token is None:
         tok.pad_token = tok.eos_token
 
-    with open(args.data) as f:
+    with open(args.data, encoding="utf-8") as f:
         rows = [json.loads(line) for line in f if line.strip()]
     random.Random(args.seed).shuffle(rows)
     if args.max_samples:
@@ -180,7 +180,7 @@ def main(argv: list[str] | None = None) -> None:
             if not logs:
                 return
             rec = {"step": state.global_step, "max_steps": state.max_steps, "epoch": state.epoch, **logs}
-            with open(out / "metrics.jsonl", "a") as f:
+            with open(out / "metrics.jsonl", "a", encoding="utf-8") as f:
                 f.write(json.dumps(rec) + "\n")
             _status(out, state="training", step=state.global_step, max_steps=state.max_steps, epoch=state.epoch)
 
@@ -188,7 +188,7 @@ def main(argv: list[str] | None = None) -> None:
             ckpt = out / f"checkpoint-{state.global_step}"
             if ckpt.exists():
                 tok.save_pretrained(ckpt)  # make every checkpoint servable on its own
-                (ckpt / "memo_epoch.json").write_text(json.dumps({"epoch": state.epoch}))
+                (ckpt / "memo_epoch.json").write_text(json.dumps({"epoch": state.epoch}), encoding="utf-8")
 
     trainer_kwargs = dict(model=model, args=targs, train_dataset=ds, data_collator=collate, callbacks=[JsonLogger()])
     try:
