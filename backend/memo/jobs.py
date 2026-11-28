@@ -25,6 +25,14 @@ from .storage import new_id, write_json
 log = logging.getLogger(__name__)
 
 
+def _interrupt(proc: asyncio.subprocess.Process) -> None:
+    """Ask a child to stop gracefully. Windows asyncio cannot send SIGINT, so terminate there."""
+    if os.name == "nt":
+        proc.terminate()
+    else:
+        proc.send_signal(signal.SIGINT)
+
+
 class Job(BaseModel):
     id: str
     project_id: str | None
@@ -117,7 +125,7 @@ class JobManager:
     async def cancel(self, jid: str) -> bool:
         proc = self.procs.get(jid)
         if proc and proc.returncode is None:
-            proc.send_signal(signal.SIGINT)
+            _interrupt(proc)
         task = self.tasks.get(jid)
         if task:
             task.cancel()
@@ -152,7 +160,7 @@ class JobManager:
                         on_tick()
             except asyncio.CancelledError:
                 if proc.returncode is None:
-                    proc.send_signal(signal.SIGINT)
+                    _interrupt(proc)
                     try:
                         await asyncio.wait_for(proc.wait(), timeout=30)
                     except asyncio.TimeoutError:

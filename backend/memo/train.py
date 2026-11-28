@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import random
 import time
 from pathlib import Path
@@ -168,7 +169,8 @@ def main(argv: list[str] | None = None) -> None:
         save_only_model=True,
         report_to=[],
         group_by_length=True,
-        dataloader_num_workers=2,
+        # Windows spawns workers and cannot pickle the dataset class defined in main()
+        dataloader_num_workers=0 if os.name == "nt" else 2,
         remove_unused_columns=False,
         seed=args.seed,
     )
