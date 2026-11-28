@@ -6,7 +6,7 @@ import pytest
 from memo.config import EndpointConfig, RetrievalConfig
 from memo.corpus import ChunkingConfig, CorpusIndex, Document, EvalItem, auto_group, chunk_document
 from memo.evaluate import EvalConfig, Evaluator, exact_match
-from memo.llm import OllamaChatModel, chat_json, parse_json
+from memo.llm import LangChainChatModel, build_chat_model, chat_json, parse_json
 from memo.protocol import MemoProtocol, ProtocolConfig, is_uncertain
 from memo.storage import read_jsonl
 from memo.synthesis import SynthesisConfig, SynthesisPipeline
@@ -124,11 +124,20 @@ async def test_ollama_client_native_api():
         body = json.loads(request.content)
         seen.update(body)
         return httpx.Response(
-            200, json={"message": {"content": '{"answer": "ok"}'}, "prompt_eval_count": 5, "eval_count": 3}
+            200,
+            json={
+                "model": "qwen",
+                "message": {"role": "assistant", "content": '{"answer": "ok"}'},
+                "done": True,
+                "done_reason": "stop",
+                "prompt_eval_count": 5,
+                "eval_count": 3,
+            },
         )
 
-    m = OllamaChatModel(EndpointConfig(provider="ollama", base_url="http://x:11434/v1", model="qwen", num_ctx=8192))
-    m._client = httpx.AsyncClient(base_url="http://x:11434", transport=httpx.MockTransport(handler))
+    cfg = EndpointConfig(provider="ollama", base_url="http://x:11434/v1", model="qwen", num_ctx=8192)
+    llm = build_chat_model(cfg, async_client_kwargs={"transport": httpx.MockTransport(handler)})
+    m = LangChainChatModel(cfg, llm=llm)
     r = await chat_json(m, [{"role": "user", "content": "hi"}], temperature=0.2)
     assert r == {"answer": "ok"}
     assert seen["format"] == "json" and seen["think"] is False

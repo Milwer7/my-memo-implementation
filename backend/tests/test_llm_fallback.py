@@ -7,9 +7,10 @@ from memo.config import EndpointConfig, Settings, update_settings
 from memo.llm import (
     ANTHROPIC_MIN_TOKENS,
     JSON_INSTRUCTION,
-    AnthropicChatModel,
     FallbackChatModel,
+    LangChainChatModel,
     UsageStats,
+    build_chat_model,
     build_models,
     chat_json,
 )
@@ -36,19 +37,13 @@ class ScriptedModel:
         return self.reply
 
 
-def anthropic_model(handler, **cfg) -> AnthropicChatModel:
-    m = AnthropicChatModel(
-        EndpointConfig(provider="anthropic", base_url="https://api.anthropic.com", model="claude-haiku-5-5", **cfg)
+def anthropic_model(handler, **cfg) -> LangChainChatModel:
+    """A ChatAnthropic-backed endpoint whose HTTP traffic goes to ``handler``."""
+    ep = EndpointConfig(
+        provider="anthropic", base_url="https://api.anthropic.com", model="claude-haiku-5-5", api_key="test", **cfg
     )
-    import anthropic
-
-    m._client = anthropic.AsyncAnthropic(
-        api_key="test-key",
-        base_url="https://api.anthropic.com",
-        max_retries=0,
-        http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
-    )
-    return m
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    return LangChainChatModel(ep, llm=build_chat_model(ep, retries=0, http_async_client=client))
 
 
 def message(text: str, stop_reason: str = "end_turn") -> dict:
@@ -128,7 +123,7 @@ async def test_fallback_skips_primary_during_cooldown():
 
 async def test_fallback_errors_propagate():
     m = FallbackChatModel(ScriptedModel("claude", fail=True), ScriptedModel("qwen", fail=True))
-    with pytest.raises(RuntimeError, match="qwen is down"):
+    with pytest.raises(RuntimeError, match="claude and its fallback qwen both failed"):
         await m.chat(MESSAGES)
 
 
@@ -141,6 +136,8 @@ def test_build_models_wraps_and_shares_local_client():
     models = build_models(s)
 
     assert isinstance(models["generator"], FallbackChatModel)
+    assert type(models["generator"].primary.llm).__name__ == "ChatAnthropic"
+    assert type(models["judge"].llm).__name__ == "ChatOllama"
     assert models["generator"] is models["executive"]
     # the judge and the fallback use the same Ollama model, so they share one client and concurrency limit
     assert models["generator"].fallback is models["judge"]
@@ -168,3 +165,33 @@ def test_memory_never_gets_a_fallback(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "_settings", s)
     saved = update_settings({"memory": {**s.memory.model_dump(), "fallback": local}})
     assert saved.memory.fallback is None
+
+
+async def test_openai_compatible_request_shape():
+    """The Memory model and vLLM go through ChatOpenAI; the memory server reads these fields."""
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.update(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={
+                "id": "chatcmpl-1",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "memory",
+                "choices": [
+                    {"index": 0, "message": {"role": "assistant", "content": "Paris"}, "finish_reason": "stop"}
+                ],
+                "usage": {"prompt_tokens": 4, "completion_tokens": 1, "total_tokens": 5},
+            },
+        )
+
+    ep = EndpointConfig(provider="openai", base_url="http://localhost:8001/v1", model="memory", json_mode=False)
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    m = LangChainChatModel(ep, llm=build_chat_model(ep, retries=0, http_async_client=client))
+
+    assert await m.chat(MESSAGES, temperature=0.1, max_tokens=128, json_mode=True) == "Paris"
+    assert seen["temperature"] == 0.1 and seen["max_completion_tokens"] == 128
+    assert "response_format" not in seen  # json_mode is off for this endpoint
+    assert m.usage.prompt_tokens == 4
