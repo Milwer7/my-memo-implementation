@@ -2,7 +2,7 @@
 name = "memo"
 version = "0.1.0"
 description = "MeMo: Memory as a Model (arXiv:2605.15156) — local implementation"
-requires-python = ">=3.10"
+requires-python = ">=3.10,<3.14"
 dependencies = [
     "fastapi>=0.110",
     "uvicorn[standard]>=0.27",
@@ -18,13 +18,15 @@ dependencies = [
 [project.optional-dependencies]
 # Memory-model training/serving, dense retrieval and HF dataset loading (GPU machine).
 gpu = [
-    "torch>=2.7",          # RTX 50xx (Blackwell, sm_120) needs CUDA 12.8 wheels
+    "torch>=2.7",          # RTX 50xx (Blackwell, sm_120) needs CUDA >= 12.8 wheels, see [tool.uv.sources]
     "transformers>=4.51",
     "accelerate>=0.30",
     "peft>=0.11",
     "sentence-transformers>=3.0",
     "datasets>=2.19",
 ]
+
+[dependency-groups]
 dev = ["pytest>=8", "pytest-asyncio>=0.23", "ruff>=0.4"]
 
 [build-system]
@@ -34,8 +36,18 @@ build-backend = "setuptools.build_meta"
 [tool.setuptools.packages.find]
 include = ["memo*"]
 
+# CUDA 13.0 torch on Linux/Windows (needs NVIDIA driver >= 580; for older drivers use cu128); macOS (no CUDA) gets the regular PyPI build.
+[[tool.uv.index]]
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cu130", marker = "sys_platform == 'linux' or sys_platform == 'win32'" }]
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 
 [tool.ruff]

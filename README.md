@@ -44,10 +44,12 @@ The GPU is used in phases:
 
 ## Quickstart (Makefile)
 
-The Makefile works with GNU make on Windows (cmd) and on Linux/macOS. On Windows, install make once:
+Python dependencies are managed with [uv](https://docs.astral.sh/uv/) (`backend/pyproject.toml` +
+`backend/uv.lock`); uv also downloads the pinned Python 3.12 if you don't have it. The Makefile works with GNU make on
+Windows (cmd) and on Linux/macOS. On Windows, install both once:
 
 ```bash
-choco install make
+choco install make uv
 ```
 
 Then, from the repo root:
@@ -60,7 +62,7 @@ make setup
 make dev
 ```
 
-`make setup` creates the backend venv, installs CUDA 12.8 PyTorch plus the GPU extras, and runs `npm install`.
+`make setup` runs `uv sync --extra gpu` (locked deps, CUDA PyTorch, GPU extras) and `npm install`.
 `make dev` starts the backend on port 8080 and the UI on http://localhost:5173. Run `make help` to see the other
 targets: `test`, `lint`, `check`, `ollama-check`, and `memory-server CKPT=...` to serve a checkpoint by hand.
 
@@ -95,22 +97,20 @@ between calls.
 
 ```bash
 cd backend
-python -m venv .venv && source .venv/bin/activate
-```
-
-The RTX 50xx (Blackwell, sm_120) needs CUDA 12.8 PyTorch wheels:
-
-```bash
-pip install torch --index-url https://download.pytorch.org/whl/cu128
+uv sync --extra gpu
 ```
 
 ```bash
-pip install -e ".[gpu,dev]"
+uv run uvicorn memo.api.main:app --port 8080
 ```
 
-```bash
-uvicorn memo.api.main:app --port 8080
-```
+`uv sync` without `--extra gpu` skips torch and friends: enough for the UI, synthesis and evaluation against already
+running servers, but not for training or serving a Memory model.
+
+**CUDA build.** The RTX 50xx (Blackwell, sm_120) needs CUDA 12.8 or newer wheels. The lock pins torch from PyTorch's
+**cu130** index (torch 2.14), which needs an NVIDIA driver that supports CUDA 13 (580+; `nvidia-smi` shows
+"CUDA Version: 13.x"). With an older driver, either update it or switch the index in `pyproject.toml` to
+`https://download.pytorch.org/whl/cu128` (frozen at torch 2.11) and run `make lock`.
 
 Data (corpora, QA, checkpoints, results) goes to `backend/data/`. Every setting can be changed in the UI or through
 env vars, for example `MEMO_EXECUTIVE__MODEL=qwen3:32b` or `MEMO_DATA_DIR=/big/disk/memo`.
@@ -164,7 +164,7 @@ about 10–20 Executive calls and 20–60 Memory calls.
 ## Tests
 
 ```bash
-cd backend && pytest
+make test
 ```
 
 The tests run the whole pipeline (synthesis, all three protocols, baselines, evaluation and the API flow) against a
