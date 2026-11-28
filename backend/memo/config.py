@@ -11,7 +11,7 @@ import json
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -75,6 +75,16 @@ class Settings(BaseSettings):
     # Python used to launch training / the memory server as subprocesses
     # (the environment with torch + transformers installed).
     python_binary: str = "python"
+
+    @field_validator("generator", "executive", "judge", "memory", "retrieval", mode="before")
+    @classmethod
+    def _merge_partial(cls, v: object, info: ValidationInfo) -> object:
+        """Let e.g. MEMO_EXECUTIVE__MODEL=x override one field instead of the whole section."""
+        if isinstance(v, dict):
+            field = cls.model_fields[info.field_name]
+            default = field.default_factory() if field.default_factory else field.default
+            return {**default.model_dump(), **v}
+        return v
 
     @property
     def overrides_path(self) -> Path:

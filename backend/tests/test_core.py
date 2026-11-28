@@ -134,3 +134,13 @@ async def test_ollama_client_native_api():
     assert seen["format"] == "json" and seen["think"] is False
     assert seen["options"]["num_ctx"] == 8192 and seen["options"]["temperature"] == 0.2
     assert m.usage.calls == 1 and m.usage.completion_tokens == 3
+
+
+def test_partial_env_override(monkeypatch):
+    from memo.config import Settings
+
+    monkeypatch.setenv("MEMO_EXECUTIVE__MODEL", "qwen3:8b")
+    monkeypatch.setenv("MEMO_MEMORY__BASE_URL", "http://h:9/v1")
+    s = Settings()
+    assert s.executive.model == "qwen3:8b" and s.executive.provider == "ollama"
+    assert s.memory.base_url == "http://h:9/v1" and s.memory.model == "memory"
