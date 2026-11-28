@@ -114,7 +114,8 @@ def build_app(model_path: str, served_name: str, max_batch: int, batch_wait_ms: 
         req = _Req(
             messages=msgs,
             temperature=float(body.get("temperature", 0.0) or 0.0),
-            max_tokens=min(int(body.get("max_tokens") or 256), 1024),
+            # ChatOpenAI sends max_completion_tokens (OpenAI's newer name); older clients send max_tokens.
+            max_tokens=min(int(body.get("max_completion_tokens") or body.get("max_tokens") or 256), 1024),
         )
         await queue.put(req)
         text = await req.future
