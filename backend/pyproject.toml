@@ -1,0 +1,46 @@
+[project]
+name = "memo"
+version = "0.1.0"
+description = "MeMo: Memory as a Model (arXiv:2605.15156) — local implementation"
+requires-python = ">=3.10"
+dependencies = [
+    "fastapi>=0.110",
+    "uvicorn[standard]>=0.27",
+    "pydantic>=2.6",
+    "pydantic-settings>=2.2",
+    "python-multipart>=0.0.9",
+    "openai>=1.30",
+    "httpx>=0.27",
+    "numpy>=1.26",
+    "rank-bm25>=0.2.2",
+]
+
+[project.optional-dependencies]
+# Memory-model training/serving, dense retrieval and HF dataset loading (GPU machine).
+gpu = [
+    "torch>=2.7",          # RTX 50xx (Blackwell, sm_120) needs CUDA 12.8 wheels
+    "transformers>=4.51",
+    "accelerate>=0.30",
+    "peft>=0.11",
+    "sentence-transformers>=3.0",
+    "datasets>=2.19",
+]
+dev = ["pytest>=8", "pytest-asyncio>=0.23", "ruff>=0.4"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["memo*"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["B008"]  # FastAPI's File()/Query() defaults

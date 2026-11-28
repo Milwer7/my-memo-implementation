@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# Runtime data (corpora, synthesized QA, checkpoints, eval results)
+backend/data/
+data/
+.env
+
+# Node
+node_modules/
+frontend/dist/
