@@ -1,7 +1,11 @@
-# MeMo: Memory as a Model (local implementation)
+# MeMo: Memory as a Model (unofficial local implementation)
 
-A local, single-GPU implementation of **MeMo** ([arXiv:2605.15156](https://arxiv.org/abs/2605.15156)), with a
-FastAPI backend and a Vite + React frontend for running and evaluating it.
+> **This is not the official implementation.** It is an independent reimplementation written from the paper
+> ([arXiv:2605.15156](https://arxiv.org/abs/2605.15156)) by Quek et al. (2026). The authors' official code is at
+> [arunv3rma/MeMo](https://github.com/arunv3rma/MeMo); this repository does not contain or derive from it.
+
+A local, single-GPU implementation of **MeMo**, with a FastAPI backend and a Vite + React frontend for running and
+evaluating it on any corpus you load.
 
 MeMo puts new knowledge into a small, dedicated **Memory** model instead of a retrieval index or the main LLM:
 
@@ -170,3 +174,24 @@ make test
 
 The tests run the whole pipeline (synthesis, all three protocols, baselines, evaluation and the API flow) against a
 scripted fake LLM, so they need no GPU. `train.py` and `serve_memory.py` need torch and a GPU and are not covered.
+
+## Citation
+
+All credit for the method goes to the paper's authors. If you use MeMo, cite the original paper:
+
+```bibtex
+@article{quek2026memo,
+  title   = {MeMo: Memory as a Model},
+  author  = {Quek, Ryan Wei Heng and Lee, Sanghyuk and
+             Leong, Alfred Wei Lun and Verma, Arun and
+             Prakash, Alok and Chen, Nancy F. and
+             Low, Bryan Kian Hsiang and Rus, Daniela and
+             Solar-Lezama, Armando},
+  journal = {arXiv preprint arXiv:2605.15156},
+  year    = {2026}
+}
+```
+
+## License
+
+This implementation is released under the [MIT License](LICENSE).
