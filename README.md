@@ -42,6 +42,30 @@ The GPU is used in phases:
 - **Training:** Ollama models are unloaded first (`free_gpu`), and synthesis and evaluation are blocked while it runs.
 - **Evaluation / playground:** Ollama (about 17–20 GB) plus the Memory server (about 4–6 GB).
 
+## Quickstart (Makefile)
+
+The Makefile works with GNU make on Windows (cmd) and on Linux/macOS. On Windows, install make once:
+
+```bash
+choco install make
+```
+
+Then, from the repo root:
+
+```bash
+make setup
+```
+
+```bash
+make dev
+```
+
+`make setup` creates the backend venv, installs CUDA 12.8 PyTorch plus the GPU extras, and runs `npm install`.
+`make dev` starts the backend on port 8080 and the UI on http://localhost:5173. Run `make help` to see the other
+targets: `test`, `lint`, `check`, `ollama-check`, and `memory-server CKPT=...` to serve a checkpoint by hand.
+
+The manual steps below do the same thing.
+
 ## Setup
 
 ### 1. Ollama
@@ -54,6 +78,9 @@ export OLLAMA_NUM_PARALLEL=4          # match "max concurrency" in Settings
 export OLLAMA_FLASH_ATTENTION=1
 export OLLAMA_KV_CACHE_TYPE=q8_0      # halves KV-cache VRAM
 ```
+
+On Windows, set them once with `setx` (for example `setx OLLAMA_NUM_PARALLEL 4`) and restart Ollama from the tray.
+Otherwise start it with:
 
 ```bash
 ollama serve
