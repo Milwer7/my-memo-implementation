@@ -1,0 +1,144 @@
+# MeMo: Memory as a Model (local implementation)
+
+A local, single-GPU implementation of **MeMo** ([arXiv:2605.15156](https://arxiv.org/abs/2605.15156)), with a
+FastAPI backend and a Vite + React frontend for running and evaluating it.
+
+MeMo puts new knowledge into a small, dedicated **Memory** model instead of a retrieval index or the main LLM:
+
+1. A **Generator** LLM distils the corpus into *reflection* QA pairs with a five-step pipeline (Alg. 1).
+2. The Memory model is fine-tuned on those pairs (answer-only loss), never on raw documents.
+3. At inference, a frozen **Executive** LLM queries the Memory model through a structured multi-turn protocol:
+   grounding → entity identification → answer seeking → final synthesis.
+
+```
+backend/   FastAPI service + the `memo` library (synthesis, training, protocol, baselines, evaluation)
+frontend/  Vite + React + TypeScript UI
+```
+
+## What maps to what in the paper
+
+| Paper | Code |
+|---|---|
+| Sec. 4.1 / Alg. 1: five-step data synthesis | `backend/memo/synthesis.py`, prompts in `memo/prompts.py` |
+| Sec. 4.2 / App. F: SFT, answer-only loss | `backend/memo/train.py` |
+| Sec. 4.4 / App. J: structured multi-turn protocol + helpers (Tab. 15) | `backend/memo/protocol.py` |
+| App. J.2: single-turn and unstructured protocols (Tab. 16) | `ProtocolConfig.mode` |
+| App. E: leave-one-out ablation of steps (Tab. 9) | step toggles in `SynthesisConfig.steps` |
+| Sec. 5: BM25 / dense / perfect-retrieval baselines, top-k=9 with backoff | `backend/memo/baselines.py` |
+| Sec. 5: binary LLM-judge accuracy, mean ± std over runs | `backend/memo/evaluate.py` |
+| App. D: MuSiQue corpus construction (evidence + 1×N negatives, groups per question) | `backend/memo/datasets.py` |
+
+## Hardware plan (RTX 5090, 32 GB)
+
+| Role | Paper | Default here |
+|---|---|---|
+| Generator, Executive, Judge | Qwen2.5-32B-Instruct / Gemini (judge: Gemini-2.5-Flash-Lite) | your Ollama model (`qwen3.8:27b`) |
+| Memory | Qwen2.5-14B-Instruct, full SFT on 8×H100 | Qwen2.5-1.5B-Instruct, full SFT (the paper's own size ablation) |
+| Memory serving | n/a | built-in transformers server with micro-batching (`memo.serve_memory`), or vLLM |
+
+The GPU is used in phases:
+
+- **Synthesis:** Ollama only.
+- **Training:** Ollama models are unloaded first (`free_gpu`), and synthesis and evaluation are blocked while it runs.
+- **Evaluation / playground:** Ollama (about 17–20 GB) plus the Memory server (about 4–6 GB).
+
+## Setup
+
+### 1. Ollama
+
+Check the exact tag with `ollama list` and put it in **Settings** if it isn't `qwen3.8:27b`. Recommended server
+environment:
+
+```bash
+export OLLAMA_NUM_PARALLEL=4          # match "max concurrency" in Settings
+export OLLAMA_FLASH_ATTENTION=1
+export OLLAMA_KV_CACHE_TYPE=q8_0      # halves KV-cache VRAM
+```
+
+```bash
+ollama serve
+```
+
+The backend talks to Ollama's native `/api/chat`. That lets it set `num_ctx` per request (Ollama's default 2–4k
+context would silently truncate the synthesis prompts), switch off thinking mode (`think: false`) and request
+`format: json`. Keep `num_ctx` identical for every role that uses the same model, or Ollama reloads the model
+between calls.
+
+### 2. Backend
+
+```bash
+cd backend
+python -m venv .venv && source .venv/bin/activate
+```
+
+The RTX 50xx (Blackwell, sm_120) needs CUDA 12.8 PyTorch wheels:
+
+```bash
+pip install torch --index-url https://download.pytorch.org/whl/cu128
+```
+
+```bash
+pip install -e ".[gpu,dev]"
+```
+
+```bash
+uvicorn memo.api.main:app --port 8080
+```
+
+Data (corpora, QA, checkpoints, results) goes to `backend/data/`. Every setting can be changed in the UI or through
+env vars, for example `MEMO_EXECUTIVE__MODEL=qwen3:32b` or `MEMO_DATA_DIR=/big/disk/memo`.
+
+### 3. Frontend
+
+```bash
+cd frontend
+npm install
+```
+
+```bash
+npm run dev
+```
+
+Then open http://localhost:5173. The dev server proxies `/api` to the backend on port 8080.
+
+## Reproducing the MuSiQue experiment
+
+1. **Corpus:** create a project and import MuSiQue (`bdsaglam/musique`, `answerable`, `validation`), or point it at
+   the official `musique_ans_v1.0_dev.jsonl`. Start with **100 questions** (the paper uses 1,000). This builds the
+   evidence paragraphs plus an equal number of distractors, one group per question, and the eval set.
+2. **Synthesis:** run all five steps. Every LLM result is cached on disk, so you can stop and resume.
+3. **Memory model:** train Qwen2.5-1.5B-Instruct for 3 epochs. A checkpoint is saved every epoch; the paper
+   usually peaks at epoch 2 (App. K). Then click **Serve as memory** on a checkpoint.
+4. **Evaluation:** compare `memo`, `no_context`, `bm25`, `dense` and `perfect`, first with a question limit, then
+   on everything with 3 runs. The results table shows the paper's MuSiQue numbers for reference.
+
+Rough cost (estimates, not measured): with Ollama at about 4 parallel requests, synthesis for 100 MuSiQue questions
+is on the order of 3k Generator calls, so expect hours rather than minutes. One structured-protocol question costs
+about 10–20 Executive calls and 20–60 Memory calls.
+
+## Deviations from the paper
+
+- **Prompts are reconstructed.** The paper's prompts are in unreleased supplementary material; mine follow the
+  method descriptions in Sec. 4.1 / 4.4 and App. J.
+- **Models are smaller,** and the Generator, Executive and Judge are a different model family (Qwen 27B through
+  Ollama). The paper's "minimal prior knowledge" check (App. I) is worth re-running with `no_context`, since a newer
+  model may know more of MuSiQue's Wikipedia facts.
+- **The judge is local,** not Gemini-2.5-Flash-Lite through DeepEval. Exact matches skip the judge.
+- **The Stage 2 → Stage 3 rule.** The paper says Stage 3 is skipped when no candidates are found, but App. J.2 shows
+  answer seeking running on NarrativeQA, where entity identification is rarely used. Here, `no_candidates` skips
+  Stage 3 and `not_applicable` (the question doesn't hinge on an entity) goes on to answer seeking without an
+  entity.
+- **Uncertainty detection** for the streak tracker uses a regex on Memory replies ("I don't know", "not mentioned"…).
+- **Not implemented:** HippoRAG2, Cartridges, NarrativeQA / BrowseComp-Plus loaders (upload them as `.jsonl`), and
+  model merging (Sec. 4.3).
+- **Training defaults:** `max_len` is 1024 instead of 8096 (QA pairs are short), and `sdpa` attention is the default
+  because flash-attn support on consumer Blackwell cards varies.
+
+## Tests
+
+```bash
+cd backend && pytest
+```
+
+The tests run the whole pipeline (synthesis, all three protocols, baselines, evaluation and the API flow) against a
+scripted fake LLM, so they need no GPU. `train.py` and `serve_memory.py` need torch and a GPU and are not covered.
