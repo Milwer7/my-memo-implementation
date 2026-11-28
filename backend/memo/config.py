@@ -14,15 +14,23 @@ from typing import Literal
 from pydantic import BaseModel, Field, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+OLLAMA_URL = "http://localhost:11434"
+ANTHROPIC_URL = "https://api.anthropic.com"
+DEFAULT_BIG = "qwen3.8:27b"  # whatever `ollama list` shows for your model
+
 
 class EndpointConfig(BaseModel):
     """A chat endpoint.
 
     provider="ollama": Ollama's native /api/chat (lets us set num_ctx, think, format=json).
     provider="openai": any OpenAI-compatible server (vLLM, llama.cpp, the built-in memory server).
+    provider="anthropic": the Claude API. The key is read from ANTHROPIC_API_KEY unless api_key is set.
+
+    ``fallback`` is another endpoint that takes over when this one fails (typically the Claude API
+    with a local Ollama model behind it). It is ignored for the Memory role.
     """
 
-    provider: Literal["ollama", "openai"] = "openai"
+    provider: Literal["ollama", "openai", "anthropic"] = "openai"
     base_url: str
     model: str
     api_key: str = "EMPTY"
@@ -34,10 +42,17 @@ class EndpointConfig(BaseModel):
     # Ollama only: disable "thinking" for hybrid reasoning models (faster, cleaner JSON).
     think: bool = False
     keep_alive: str = "30m"
+    # Anthropic only: how much the model thinks (thinking tokens count toward max_tokens).
+    effort: Literal["low", "medium", "high"] = "low"
+    fallback: EndpointConfig | None = None
 
-
-OLLAMA_URL = "http://localhost:11434"
-DEFAULT_BIG = "qwen3.8:27b"  # whatever `ollama list` shows for your model
+    @field_validator("fallback", mode="before")
+    @classmethod
+    def _fallback_defaults(cls, v: object) -> object:
+        """A partial fallback (e.g. MEMO_GENERATOR__FALLBACK__MODEL=x) fills in the local Ollama defaults."""
+        if isinstance(v, dict):
+            return {**_big(4).model_dump(exclude={"fallback"}), **v}
+        return v
 
 
 class RetrievalConfig(BaseModel):
@@ -86,6 +101,12 @@ class Settings(BaseSettings):
             return {**default.model_dump(), **v}
         return v
 
+    @field_validator("memory")
+    @classmethod
+    def _memory_has_no_fallback(cls, v: EndpointConfig) -> EndpointConfig:
+        # The Memory model is the trained checkpoint; another model cannot stand in for it.
+        return v.model_copy(update={"fallback": None}) if v.fallback else v
+
     @property
     def overrides_path(self) -> Path:
         return self.data_dir / "settings.json"
@@ -110,7 +131,13 @@ def _parse_overrides(data: dict) -> dict:
     out: dict = {}
     for key in _EDITABLE:
         if key in data:
-            out[key] = RetrievalConfig(**data[key]) if key == "retrieval" else EndpointConfig(**data[key])
+            if key == "retrieval":
+                out[key] = RetrievalConfig(**data[key])
+            else:
+                section = dict(data[key])
+                if key == "memory":
+                    section["fallback"] = None
+                out[key] = EndpointConfig(**section)
     return out
 
 

@@ -17,12 +17,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from .. import __version__
-from ..config import EndpointConfig, get_settings, public_settings, update_settings
+from ..config import get_settings, public_settings, update_settings
 from ..corpus import ChunkingConfig, CorpusIndex, Document, EvalItem
 from ..datasets import documents_from_upload, eval_items_from_jsonl, load_musique
 from ..evaluate import METHODS, EvalConfig, Evaluator
 from ..jobs import Job, JobManager, MemoryServer, python_for_subprocess, tail_file
-from ..llm import ChatModel, build_models, check_endpoint, make_model, unload_ollama
+from ..llm import ChatModel, build_models, check_endpoint, endpoint_chain, make_model, unload_ollama
 from ..protocol import MemoProtocol, ProtocolConfig
 from ..storage import Project, Store, new_id, read_json, read_jsonl, write_json
 from ..synthesis import STEP_LABELS, SynthesisConfig, SynthesisPipeline
@@ -415,10 +415,10 @@ async def start_training(pid: str, req: TrainRequest) -> Job:
             await state.memory_server.stop()
             seen = set()
             for role in ("generator", "executive", "judge"):
-                cfg: EndpointConfig = getattr(s, role)
-                if (cfg.base_url, cfg.model) not in seen:
-                    seen.add((cfg.base_url, cfg.model))
-                    await unload_ollama(cfg)
+                for cfg in endpoint_chain(getattr(s, role)):  # a local fallback holds VRAM too
+                    if (cfg.base_url, cfg.model) not in seen:
+                        seen.add((cfg.base_url, cfg.model))
+                        await unload_ollama(cfg)
 
         def tick() -> None:
             progress({"run_id": run_id, **(read_json(out / "status.json", {}) or {})})
@@ -576,9 +576,22 @@ async def start_evaluation(pid: str, cfg: EvalConfig) -> Job:
                 r: getattr(s, r).model if r != "memory" else (p.meta.memory.model or s.memory.model)
                 for r in ("executive", "memory", "judge")
             },
+            "fallback_models": {
+                r: getattr(s, r).fallback.model for r in ("executive", "judge") if getattr(s, r).fallback
+            },
         }
         doc = await ev.run(items, p.evals_dir / f"{eid}.json", meta, progress)
-        return {"id": eid, "summary": doc["summary"]}
+        # Answers that came from a fallback model are not comparable with the primary's: record it.
+        fallback_usage = {}
+        for r in ("executive", "judge"):
+            usage = getattr(models[r], "usage", None)
+            u = usage.as_dict() if usage is not None else {}
+            if u.get("fallback_calls"):
+                fallback_usage[r] = u
+        if fallback_usage:
+            doc["fallback_usage"] = fallback_usage
+            write_json(p.evals_dir / f"{eid}.json", doc)
+        return {"id": eid, "summary": doc["summary"], "fallback_usage": fallback_usage}
 
     return state.jobs.submit(pid, "evaluation", run, {**cfg.model_dump(), "eval_id": eid})
 

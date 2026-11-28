@@ -1,4 +1,4 @@
-"""Thin async client over OpenAI-compatible endpoints, with JSON helpers.
+"""Thin async clients (Ollama, OpenAI-compatible, Claude API) with fallback and JSON helpers.
 
 Every model in MeMo (Generator, Executive, Memory, Judge) is accessed only via
 its chat interface, which is what makes the Executive a black box (paper Sec. 3).
@@ -10,6 +10,7 @@ import asyncio
 import json
 import logging
 import re
+import time
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -153,8 +154,216 @@ class OllamaChatModel:
         raise RuntimeError(f"Ollama call to {self.cfg.model} failed: {last_exc}") from last_exc
 
 
-def make_model(cfg: EndpointConfig) -> ChatModel:
-    return OllamaChatModel(cfg) if cfg.provider == "ollama" else OpenAIChatModel(cfg)
+JSON_INSTRUCTION = "Reply with a single valid JSON object only: no prose, no markdown fences."
+# Thinking tokens count toward max_tokens on current Claude models, so the small budgets
+# sized for local models could end a reply before any text. Never ask for less than this.
+ANTHROPIC_MIN_TOKENS = 4096
+
+
+def anthropic_api_key(cfg: EndpointConfig) -> str | None:
+    """An explicit key in the config wins; otherwise the SDK reads ANTHROPIC_API_KEY."""
+    return cfg.api_key if cfg.api_key not in ("", "EMPTY") else None
+
+
+@dataclass
+class AnthropicChatModel:
+    """The Claude API through the official SDK, which already retries 429/5xx with backoff.
+
+    Current models reject temperature/top_p and assistant prefill, so sampling is left to
+    the model and JSON is requested in the system prompt (``parse_json`` is tolerant).
+    """
+
+    cfg: EndpointConfig
+    retries: int = 2
+    usage: UsageStats = field(default_factory=UsageStats)
+
+    def __post_init__(self) -> None:
+        import anthropic  # imported lazily: only needed when a role uses the Claude API
+
+        self.name = self.cfg.model
+        self._anthropic = anthropic
+        self._client = anthropic.AsyncAnthropic(
+            api_key=anthropic_api_key(self.cfg),
+            base_url=self.cfg.base_url or None,
+            timeout=self.cfg.timeout_s,
+            max_retries=self.retries,
+        )
+        self._sem = asyncio.Semaphore(self.cfg.max_concurrency)
+
+    async def chat(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        temperature: float = 0.0,  # accepted for interface compatibility; not sent
+        max_tokens: int = 1024,
+        json_mode: bool = False,
+    ) -> str:
+        system = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
+        if json_mode and self.cfg.json_mode:
+            system = f"{system}\n\n{JSON_INSTRUCTION}".strip()
+        turns = [{"role": m["role"], "content": m["content"]} for m in messages if m["role"] != "system"]
+        kwargs: dict[str, Any] = dict(
+            model=self.cfg.model,
+            max_tokens=max(max_tokens, ANTHROPIC_MIN_TOKENS),
+            messages=turns,
+            output_config={"effort": self.cfg.effort},
+        )
+        if system:
+            kwargs["system"] = system
+        err = self._anthropic
+        try:
+            async with self._sem:
+                resp = await self._client.messages.create(**kwargs)
+        except err.AuthenticationError as exc:
+            self.usage.errors += 1
+            raise RuntimeError("Claude API rejected the key. Set ANTHROPIC_API_KEY.") from exc
+        except err.APIStatusError as exc:
+            self.usage.errors += 1
+            raise RuntimeError(f"Claude API error {exc.status_code}: {exc.message}") from exc
+        except err.APIConnectionError as exc:  # includes timeouts
+            self.usage.errors += 1
+            raise RuntimeError(f"Cannot reach the Claude API: {exc}") from exc
+
+        self.usage.calls += 1
+        self.usage.prompt_tokens += resp.usage.input_tokens or 0
+        self.usage.completion_tokens += resp.usage.output_tokens or 0
+        text = "".join(block.text for block in resp.content if block.type == "text")
+        if resp.stop_reason == "refusal":
+            self.usage.errors += 1
+            raise RuntimeError(f"Claude ({self.cfg.model}) declined the request")
+        if not text and resp.stop_reason == "max_tokens":
+            self.usage.errors += 1
+            raise RuntimeError(f"Claude ({self.cfg.model}) hit max_tokens before answering; lower the effort")
+        return text
+
+
+@dataclass
+class FallbackUsage:
+    """Combined usage of a primary endpoint and its fallback (``calls`` etc. are totals)."""
+
+    primary: UsageStats
+    fallback: UsageStats
+    fallback_calls: int = 0
+
+    @property
+    def calls(self) -> int:
+        return self.primary.calls + self.fallback.calls
+
+    def as_dict(self) -> dict[str, Any]:
+        total = {k: self.primary.as_dict()[k] + self.fallback.as_dict()[k] for k in self.primary.as_dict()}
+        return {
+            **total,
+            "fallback_calls": self.fallback_calls,
+            "primary": self.primary.as_dict(),
+            "fallback": self.fallback.as_dict(),
+        }
+
+
+class FallbackChatModel:
+    """Try the primary endpoint; when it fails, answer with the fallback instead.
+
+    After ``failure_threshold`` consecutive primary failures the primary is skipped for
+    ``cooldown_s`` seconds, so an outage or exhausted quota doesn't add the primary's
+    retry latency to every call. Errors from the fallback itself are raised.
+    """
+
+    def __init__(
+        self,
+        primary: ChatModel,
+        fallback: ChatModel,
+        *,
+        failure_threshold: int = 3,
+        cooldown_s: float = 120.0,
+    ) -> None:
+        self.primary = primary
+        self.fallback = fallback
+        self.name = primary.name
+        self.failure_threshold = failure_threshold
+        self.cooldown_s = cooldown_s
+        self._consecutive_failures = 0
+        self._skip_until = 0.0
+        self._fallback_calls = 0
+        self.last_error: str | None = None
+
+    @property
+    def usage(self) -> FallbackUsage:
+        def stats(m: ChatModel) -> UsageStats:
+            u = getattr(m, "usage", None)
+            return u if isinstance(u, UsageStats) else UsageStats()
+
+        return FallbackUsage(stats(self.primary), stats(self.fallback), self._fallback_calls)
+
+    def _primary_open(self) -> bool:
+        return time.monotonic() >= self._skip_until
+
+    async def chat(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        temperature: float = 0.0,
+        max_tokens: int = 1024,
+        json_mode: bool = False,
+    ) -> str:
+        kwargs = dict(temperature=temperature, max_tokens=max_tokens, json_mode=json_mode)
+        if self._primary_open():
+            try:
+                out = await self.primary.chat(messages, **kwargs)
+                self._consecutive_failures = 0
+                return out
+            except Exception as exc:
+                self.last_error = str(exc)
+                self._consecutive_failures += 1
+                if self._consecutive_failures >= self.failure_threshold:
+                    self._skip_until = time.monotonic() + self.cooldown_s
+                    log.warning(
+                        "%s failed %d times in a row; using %s for the next %.0fs",
+                        self.primary.name,
+                        self._consecutive_failures,
+                        self.fallback.name,
+                        self.cooldown_s,
+                    )
+                else:
+                    log.warning("%s failed, falling back to %s: %s", self.primary.name, self.fallback.name, exc)
+        self._fallback_calls += 1
+        return await self.fallback.chat(messages, **kwargs)
+
+
+def _make_base(cfg: EndpointConfig) -> ChatModel:
+    if cfg.provider == "ollama":
+        return OllamaChatModel(cfg)
+    if cfg.provider == "anthropic":
+        return AnthropicChatModel(cfg)
+    return OpenAIChatModel(cfg)
+
+
+def _key(cfg: EndpointConfig) -> tuple:
+    return (cfg.provider, cfg.base_url, cfg.model, cfg.api_key)
+
+
+def make_model(cfg: EndpointConfig, cache: dict[tuple, ChatModel] | None = None) -> ChatModel:
+    """Build the client for an endpoint, wrapped with its fallback if it has one.
+
+    ``cache`` shares base clients (and their concurrency limits) between roles, so a
+    local fallback and a role that uses the same Ollama model directly share one limit.
+    """
+    cache = {} if cache is None else cache
+
+    def base(c: EndpointConfig) -> ChatModel:
+        if _key(c) not in cache:
+            cache[_key(c)] = _make_base(c)
+        return cache[_key(c)]
+
+    if cfg.fallback is None:
+        return base(cfg)
+    wkey = ("fallback", _key(cfg), _key(cfg.fallback))
+    if wkey not in cache:
+        cache[wkey] = FallbackChatModel(base(cfg), base(cfg.fallback))
+    return cache[wkey]
+
+
+def endpoint_chain(cfg: EndpointConfig) -> list[EndpointConfig]:
+    """The endpoint followed by its fallback, if any."""
+    return [cfg] + ([cfg.fallback] if cfg.fallback else [])
 
 
 async def unload_ollama(cfg: EndpointConfig) -> bool:
@@ -222,19 +431,26 @@ def build_models(settings) -> dict[str, ChatModel]:
     """Instantiate the four roles. Identical endpoints share a client (and its semaphore),
     so e.g. Generator/Executive/Judge on the same Ollama model share one concurrency limit."""
     cache: dict[tuple, ChatModel] = {}
-    out: dict[str, ChatModel] = {}
-    for role in ("generator", "executive", "memory", "judge"):
-        cfg: EndpointConfig = getattr(settings, role)
-        key = (cfg.provider, cfg.base_url, cfg.model, cfg.api_key)
-        if key not in cache:
-            cache[key] = make_model(cfg)
-        out[role] = cache[key]
-    return out
+    return {role: make_model(getattr(settings, role), cache) for role in ("generator", "executive", "memory", "judge")}
 
 
 async def check_endpoint(cfg: EndpointConfig) -> dict[str, Any]:
+    out = await _check_one(cfg)
+    if cfg.fallback:
+        out["fallback"] = await _check_one(cfg.fallback)
+    return out
+
+
+async def _check_one(cfg: EndpointConfig) -> dict[str, Any]:
     try:
-        if cfg.provider == "ollama":
+        if cfg.provider == "anthropic":
+            import anthropic
+
+            client = anthropic.AsyncAnthropic(
+                api_key=anthropic_api_key(cfg), base_url=cfg.base_url or None, timeout=5.0, max_retries=0
+            )
+            ids = [m.id async for m in client.models.list()]
+        elif cfg.provider == "ollama":
             base = cfg.base_url.rstrip("/").removesuffix("/v1")
             async with httpx.AsyncClient(base_url=base, timeout=5.0) as c:
                 r = await c.get("/api/tags")
