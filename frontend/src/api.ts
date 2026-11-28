@@ -1,7 +1,7 @@
 // Typed client for the FastAPI backend (proxied at /api by Vite in dev).
 
 export type Endpoint = {
-  provider: "ollama" | "openai";
+  provider: "ollama" | "openai" | "anthropic";
   base_url: string;
   model: string;
   api_key: string;
@@ -11,6 +11,9 @@ export type Endpoint = {
   num_ctx: number;
   think: boolean;
   keep_alive: string;
+  effort: "low" | "medium" | "high";
+  // Takes over when this endpoint fails (e.g. Claude API → local Ollama). Ignored for Memory.
+  fallback: Endpoint | null;
 };
 
 export type Settings = {
@@ -111,6 +114,9 @@ export type Evaluation = {
   summary: Record<string, MethodSummary>;
   results?: EvalResultRow[];
   models?: Record<string, string>;
+  fallback_models?: Record<string, string>;
+  // Present only when a fallback answered some calls; those results mix two models.
+  fallback_usage?: Record<string, { calls: number; fallback_calls: number }>;
   n_total?: number;
 };
 

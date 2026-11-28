@@ -158,6 +158,9 @@ export default function SynthesisTab({ project, onChange }: { project: Project; 
             {stats.generator_usage && (
               <Stat label="generator calls" value={stats.generator_usage.calls.toLocaleString()} />
             )}
+            {stats.generator_usage?.fallback_calls > 0 && (
+              <Stat label="via fallback" value={stats.generator_usage.fallback_calls.toLocaleString()} />
+            )}
           </div>
           <StepBars byStep={stats.by_step} />
         </Card>

@@ -229,6 +229,15 @@ function EvalDetail({ ev }: { ev: Evaluation }) {
         </span>
       }
     >
+      {ev.fallback_usage && (
+        <p className="warn-text small">
+          Fallback used:{" "}
+          {Object.entries(ev.fallback_usage)
+            .map(([role, u]) => `${role} ${u.fallback_calls}/${u.calls} calls via ${ev.fallback_models?.[role] ?? "fallback"}`)
+            .join(" · ")}
+          . These results mix two models, so they are not directly comparable with a single-model run.
+        </p>
+      )}
       <AccuracyBars summary={ev.summary} />
       <SummaryTable summary={ev.summary} />
       <div className="row">
