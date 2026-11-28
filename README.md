@@ -132,6 +132,41 @@ npm run dev
 
 Then open http://localhost:5173. The dev server proxies `/api` to the backend on port 8080.
 
+## Claude API with a local fallback
+
+Generator, Executive and Judge can each run on the Claude API, with a local Ollama model taking over when the API
+fails (network or 5xx errors after the SDK's retries, rate limits, exhausted credit, a refusal, or a reply cut off by
+`max_tokens`). After 3 failures in a row the API is skipped for 2 minutes, so an outage doesn't add its retry latency to
+every call. The Memory role never falls back: it is the trained checkpoint and nothing else can stand in for it.
+
+Set the key in the backend's environment (it is never written to `settings.json`):
+
+```bash
+export ANTHROPIC_API_KEY=sk-ant-...      # Windows: setx ANTHROPIC_API_KEY sk-ant-...
+```
+
+Then, in **Settings**, pick *Claude API (Anthropic)* for a role and tick *Fall back to another endpoint*, which
+defaults to your local Ollama model. The same thing through env vars:
+
+```bash
+export MEMO_GENERATOR__PROVIDER=anthropic
+export MEMO_GENERATOR__BASE_URL=https://api.anthropic.com
+export MEMO_GENERATOR__MODEL=claude-haiku-5-5
+export MEMO_GENERATOR__EFFORT=low
+export MEMO_GENERATOR__FALLBACK__MODEL=qwen3.8:27b   # other fallback fields default to local Ollama
+```
+
+Notes:
+
+- Current Claude models reject `temperature` and assistant prefill, so the client sends neither and asks for JSON in
+  the system prompt. Sampling diversity in synthesis therefore comes from the model, not from the temperature.
+- Thinking tokens count toward `max_tokens`, so Claude requests use at least 4096. Keep `effort` at `low` unless you
+  need more; it is the main cost lever.
+- A fallback changes the model mid-run. Synthesis stats report `fallback_calls`, and an evaluation that used a fallback
+  stores `fallback_usage` and shows a warning, because its results mix two models.
+- While training runs, the GPU is freed by unloading every Ollama model, fallbacks included; Claude API calls don't
+  use the GPU.
+
 ## Reproducing the MuSiQue experiment
 
 1. **Corpus:** create a project and import MuSiQue (`bdsaglam/musique`, `answerable`, `validation`), or point it at
@@ -155,7 +190,8 @@ about 10–20 Executive calls and 20–60 Memory calls.
 - **Models are smaller,** and the Generator, Executive and Judge are a different model family (Qwen 27B through
   Ollama). The paper's "minimal prior knowledge" check (App. I) is worth re-running with `no_context`, since a newer
   model may know more of MuSiQue's Wikipedia facts.
-- **The judge is local,** not Gemini-2.5-Flash-Lite through DeepEval. Exact matches skip the judge.
+- **The judge is local by default** (or the Claude API), not Gemini-2.5-Flash-Lite through DeepEval. Exact matches
+  skip the judge.
 - **The Stage 2 → Stage 3 rule.** The paper says Stage 3 is skipped when no candidates are found, but App. J.2 shows
   answer seeking running on NarrativeQA, where entity identification is rarely used. Here, `no_candidates` skips
   Stage 3 and `not_applicable` (the question doesn't hinge on an entity) goes on to answer seeking without an
